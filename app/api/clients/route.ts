@@ -1,10 +1,10 @@
-import { authed, bad, ok, profileJson } from "@/lib/api";
+import { authed, bad, ok, profileJsonOrNull } from "@/lib/api";
 import { insertRow, query } from "@/lib/db";
 import { CLIENT_FIELDS, emptyToNull } from "@/lib/fields";
 
 export const GET = authed(async (req) => {
   const q = new URL(req.url).searchParams.get("q")?.trim();
-  const base = `select c.*, ${profileJson("p")} as assigned_engineer
+  const base = `select c.*, ${profileJsonOrNull("p")} as assigned_engineer
     from clients c left join profiles p on p.id = c.assigned_engineer_id`;
 
   if (q) {

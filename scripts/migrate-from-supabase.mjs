@@ -21,7 +21,9 @@ const headers = { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` };
 async function fetchAll(table) {
   const rows = [];
   for (let from = 0; ; from += 1000) {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?select=*&order=created_at.asc`, {
+    // Order by the primary key: it exists on every table (e.g. lead_scores has scored_at, not created_at)
+    // and keeps pagination stable.
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?select=*&order=id.asc`, {
       headers: { ...headers, Range: `${from}-${from + 999}`, "Range-Unit": "items" },
     });
     if (!res.ok) throw new Error(`Failed to read ${table} from Supabase: ${res.status} ${await res.text()}`);

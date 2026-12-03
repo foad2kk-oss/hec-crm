@@ -1,4 +1,4 @@
-import { authed, bad, ok, profileJson } from "@/lib/api";
+import { authed, bad, ok, profileJsonOrNull } from "@/lib/api";
 import { insertRow, query } from "@/lib/db";
 import { TASK_FIELDS, emptyToNull } from "@/lib/fields";
 
@@ -6,7 +6,7 @@ export const GET = authed(async () => {
   return ok(
     await query(
       `select t.*,
-         case when p.id is null then null else ${profileJson("p")} end as assignee,
+         ${profileJsonOrNull("p")} as assignee,
          case when c.id is null then null else json_build_object('id', c.id, 'company_name', c.company_name) end as client
        from tasks t
        left join profiles p on p.id = t.assigned_to

@@ -9,6 +9,9 @@ export const profileJson = (alias: string) => `json_build_object(
   'google_connected', ${alias}.google_connected, 'created_at', ${alias}.created_at
 )`;
 
+/** Like profileJson, but yields SQL NULL (not an object of nulls) when the LEFT JOIN found no profile. */
+export const profileJsonOrNull = (alias: string) => `case when ${alias}.id is null then null else ${profileJson(alias)} end`;
+
 type Ctx = { params: Record<string, string> };
 type Handler = (req: Request, ctx: Ctx, user: SessionUser) => Promise<Response> | Response;
 

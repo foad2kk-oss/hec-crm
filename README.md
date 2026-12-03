@@ -26,10 +26,18 @@ with an English toggle, dark mode.
 
 ## Setup
 
-1. **Create a Neon project** at [neon.com](https://neon.com) and copy the connection string
-   (Dashboard → Connect).
-2. `cp .env.example .env.local` and fill in `DATABASE_URL`, `AUTH_SECRET` (`openssl rand -hex 32`),
-   and your AI key(s).
+1. **Create a Neon project** at [neon.com](https://neon.com). Either copy the connection string
+   (Dashboard → Connect) into `.env.local`, or use the Neon CLI, which writes `DATABASE_URL` /
+   `DATABASE_URL_UNPOOLED` for you:
+   ```bash
+   npm i -g neon@latest
+   neon login
+   neon init -y --org-id <org> --project-id <project> --branch production --services postgres
+   neon deploy          # pulls the env vars into .env.local
+   ```
+2. `cp .env.example .env.local` (if you didn't use the CLI) and set `AUTH_SECRET` (`openssl rand -hex 32`)
+   and your AI key(s). The maintenance scripts prefer `DATABASE_URL_UNPOOLED`; the app uses the pooled
+   `DATABASE_URL`.
 3. Create the tables and your first user:
    ```bash
    npm install

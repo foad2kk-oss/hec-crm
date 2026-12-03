@@ -1,10 +1,10 @@
-import { authed, bad, notFound, ok, profileJson } from "@/lib/api";
+import { authed, bad, notFound, ok, profileJsonOrNull } from "@/lib/api";
 import { query, queryOne, updateRow } from "@/lib/db";
 import { CLIENT_FIELDS, emptyToNull } from "@/lib/fields";
 
 export const GET = authed(async (_req, { params }) => {
   const row = await queryOne(
-    `select c.*, ${profileJson("p")} as assigned_engineer
+    `select c.*, ${profileJsonOrNull("p")} as assigned_engineer
      from clients c left join profiles p on p.id = c.assigned_engineer_id
      where c.id = $1`,
     [params.id]

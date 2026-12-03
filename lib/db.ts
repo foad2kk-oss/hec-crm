@@ -19,7 +19,7 @@ function getSql(): Sql {
   if (cached) return cached;
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is not set. Add your Neon connection string to .env.local");
-  cached = neon(url, { types: typeParsers as never });
+  cached = neon(url);
   return cached;
 }
 
@@ -27,7 +27,8 @@ export type Row = Record<string, unknown>;
 
 /** Run a parameterized query ($1, $2, ...) and return the rows. */
 export async function query<T = Row>(text: string, params: unknown[] = []): Promise<T[]> {
-  const rows = await getSql().query(text, params);
+  // `types` is a per-query option of the HTTP driver (it is ignored when passed to neon() itself).
+  const rows = await getSql().query(text, params, { types: typeParsers as never });
   return rows as unknown as T[];
 }
 
