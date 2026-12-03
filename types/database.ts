@@ -99,7 +99,7 @@ export interface Attachment {
   id: string;
   client_id: string;
   file_name: string;
-  storage_path: string;
+  file_id: string;
   mime_type: string | null;
   size_bytes: number | null;
   uploaded_by: string | null;
@@ -199,7 +199,7 @@ export interface AppDocument {
   client_id: string | null;
   name: string;
   type: DocumentType;
-  storage_path: string;
+  file_id: string;
   created_by: string | null;
   created_at: string;
 }

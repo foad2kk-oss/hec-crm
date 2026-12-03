@@ -1,39 +1,16 @@
 "use client";
 
 import useSWR from "swr";
-import { createClient } from "@/lib/supabase/client";
+import { getJson, sendJson } from "@/lib/http";
 import type { Meeting, MeetingActionItem } from "@/types/database";
 
 export function useMeetings() {
-  const supabase = createClient();
-  const { data, isLoading, mutate } = useSWR<Meeting[]>("meetings", async () => {
-    const { data, error } = await supabase
-      .from("meetings")
-      .select("*, client:clients(id, company_name)")
-      .order("starts_at", { ascending: true });
-    if (error) throw error;
-    return (data ?? []) as unknown as Meeting[];
-  });
+  const { data, isLoading, mutate } = useSWR<Meeting[]>("/api/meetings", getJson);
   return { meetings: data ?? [], isLoading, mutate };
 }
 
 export function useMeeting(id: string | undefined) {
-  const supabase = createClient();
-  const { data, isLoading, mutate } = useSWR<Meeting | null>(id ? `meeting-${id}` : null, async () => {
-    if (!id) return null;
-    const { data: meeting, error } = await supabase
-      .from("meetings")
-      .select("*, client:clients(id, company_name)")
-      .eq("id", id)
-      .single();
-    if (error) throw error;
-    const { data: actionItems } = await supabase
-      .from("meeting_action_items")
-      .select("*")
-      .eq("meeting_id", id)
-      .order("created_at");
-    return { ...meeting, action_items: actionItems ?? [] } as unknown as Meeting;
-  });
+  const { data, isLoading, mutate } = useSWR<Meeting | null>(id ? `/api/meetings/${id}` : null, getJson);
   return { meeting: data, isLoading, mutate };
 }
 
@@ -49,52 +26,22 @@ export interface MeetingInput {
 }
 
 export async function createMeeting(values: MeetingInput) {
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  const { data, error } = await supabase
-    .from("meetings")
-    .insert({ ...values, created_by: user?.id })
-    .select()
-    .single();
-  if (error) throw error;
-
-  fetch("/api/calendar/sync", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ meetingId: data.id }),
-  }).catch(() => {});
-
-  return data as Meeting;
+  const meeting = await sendJson<Meeting>("/api/meetings", "POST", values);
+  // Mirror to Google Calendar when the user has connected it; ignore failures (not connected is fine).
+  sendJson("/api/calendar/sync", "POST", { meetingId: meeting.id }).catch(() => {});
+  return meeting;
 }
 
-export async function updateMeeting(id: string, values: Partial<MeetingInput> & { minutes?: string }) {
-  const supabase = createClient();
-  const { data, error } = await supabase.from("meetings").update(values).eq("id", id).select().single();
-  if (error) throw error;
-  return data as Meeting;
-}
+export const updateMeeting = (id: string, values: Partial<MeetingInput> & { minutes?: string }) =>
+  sendJson<Meeting>(`/api/meetings/${id}`, "PATCH", values);
 
-export async function deleteMeeting(id: string) {
-  const supabase = createClient();
-  const { error } = await supabase.from("meetings").delete().eq("id", id);
-  if (error) throw error;
-}
+export const deleteMeeting = (id: string) => sendJson(`/api/meetings/${id}`, "DELETE");
 
-export async function addActionItem(meetingId: string, description: string, assignedTo: string | null, dueDate: string | null) {
-  const supabase = createClient();
-  const { data, error } = await supabase
-    .from("meeting_action_items")
-    .insert({ meeting_id: meetingId, description, assigned_to: assignedTo, due_date: dueDate })
-    .select()
-    .single();
-  if (error) throw error;
-  return data as MeetingActionItem;
-}
+export const addActionItem = (meetingId: string, description: string, assignedTo: string | null, dueDate: string | null) =>
+  sendJson<MeetingActionItem>(`/api/meetings/${meetingId}/action-items`, "POST", {
+    description,
+    assigned_to: assignedTo,
+    due_date: dueDate,
+  });
 
-export async function toggleActionItem(id: string, done: boolean) {
-  const supabase = createClient();
-  const { error } = await supabase.from("meeting_action_items").update({ done }).eq("id", id);
-  if (error) throw error;
-}
+export const toggleActionItem = (id: string, done: boolean) => sendJson(`/api/action-items/${id}`, "PATCH", { done });

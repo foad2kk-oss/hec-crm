@@ -1,122 +1,86 @@
 # HEC AI Business Development CRM
 
-AI-powered CRM for an engineering consulting office in Saudi Arabia: manages leads, discovers
-new industrial investment opportunities with AI, tracks meetings, and helps convert prospects
-into clients. Arabic-first RTL UI with an English toggle, dark mode, and Supabase-backed auth.
+AI-powered CRM for an engineering consulting office in Saudi Arabia: manages leads, discovers new industrial
+investment opportunities with AI, tracks meetings, and helps convert prospects into clients. Arabic-first RTL UI
+with an English toggle, dark mode.
 
 ## Stack
 
-- **Next.js 14** (App Router) + TypeScript + Tailwind CSS
-- **Supabase**: Postgres database, Auth (email/password + Google OAuth), Storage, Realtime
+- **Next.js 14** (App Router) + TypeScript + Tailwind CSS, deployed on **Vercel**
+- **Neon** (serverless Postgres) via `@neondatabase/serverless` — no inactivity pausing on the free plan
+- Own authentication: email + password (bcrypt) with a signed JWT session cookie (`jose`)
 - **OpenAI / Anthropic**: lead scoring, AI Lead Discovery agent, AI Assistant, AI search
-- **Google Calendar + Gmail APIs**: meeting sync, daily briefing emails
-- Hand-rolled ShadCN-style UI primitives (Radix UI + Tailwind + `class-variance-authority`)
-- `@dnd-kit` (pipeline Kanban), `recharts` (dashboard), `jspdf`/`xlsx` (exports)
+- **Google Calendar + Gmail APIs** (optional, per-user "Connect Google" in Settings)
+- Radix UI + Tailwind components, `@dnd-kit` (pipeline), `recharts` (dashboard), `jspdf` / `xlsx` (exports)
 
-## Module map
+## Architecture notes
 
-| Module | Where |
-|---|---|
-| 1. Client Database | `app/(dashboard)/clients` |
-| 2. AI Lead Discovery | `app/(dashboard)/discovery`, `lib/ai/discovery-agent.ts` |
-| 3. AI Lead Scoring | `lib/ai/scoring.ts`, `app/api/leads/score` |
-| 4. Sales Pipeline | `app/(dashboard)/pipeline` |
-| 5. Meetings + Calendar | `app/(dashboard)/meetings`, `lib/google/calendar.ts` |
-| 6. Tasks | `app/(dashboard)/tasks` |
-| 7. AI Assistant | `app/(dashboard)/assistant`, `components/assistant`, `lib/ai/prompts.ts` |
-| 8. Documents | `app/(dashboard)/documents`, `lib/pdf.ts` |
-| 9. Dashboard | `app/(dashboard)/dashboard` |
-| 10. Search | `app/(dashboard)/search`, `app/api/ai/search` |
-| 11. Notifications | `components/layout/Topbar.tsx`, `app/api/cron/daily-briefing` |
-| 12. Reports | `app/(dashboard)/reports` |
+- The browser never talks to the database. Every read/write goes through `app/api/*` routes, which check the
+  session (`lib/auth/server.ts`) and run parameterized SQL (`lib/db.ts`).
+- Who may do what: any signed-in user can read/write; **deleting** clients, meetings, tasks, documents and
+  attachments is limited to `admin` / `manager` roles (enforced in the API routes).
+- Files (attachments and generated PDFs) are stored in the `files` table (`bytea`), capped at 3 MB each.
+  Neon's free tier has 0.5 GB of storage, so this suits PDFs/contracts, not large media.
+- Notifications refresh by polling every 30 s (no websocket service needed).
+- Dashboard numbers come from SQL views defined in `neon/schema.sql`.
 
-## 1. Supabase setup
+## Setup
 
-1. Create a project at [supabase.com](https://supabase.com).
-2. In the SQL editor, run **`supabase/schema.sql`** (tables, enums, RLS policies, storage
-   bucket, dashboard views). Optionally run `supabase/seed.sql` for sample data — replace the
-   `assigned_engineer_id` placeholders after your first user signs up (auth creates a
-   matching `profiles` row automatically).
-3. **Auth providers** → enable **Google**: create an OAuth 2.0 Client (Web application) in
-   Google Cloud Console with redirect URI `https://<project-ref>.supabase.co/auth/v1/callback`,
-   then paste the Client ID/Secret into Supabase's Google provider settings. Also add the same
-   values to `.env.local` as `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (used server-side to
-   refresh Calendar/Gmail tokens — see below).
-4. Copy your **Project URL**, **anon key**, and **service_role key** into `.env.local`
-   (copy `.env.example` → `.env.local`).
+1. **Create a Neon project** at [neon.com](https://neon.com) and copy the connection string
+   (Dashboard → Connect).
+2. `cp .env.example .env.local` and fill in `DATABASE_URL`, `AUTH_SECRET` (`openssl rand -hex 32`),
+   and your AI key(s).
+3. Create the tables and your first user:
+   ```bash
+   npm install
+   npm run db:apply                                   # applies neon/schema.sql
+   npm run db:user -- you@example.com "Your Name" admin "a-strong-password"
+   ```
+4. `npm run dev` and sign in at http://localhost:3000.
 
-### Why Google sign-in needs extra plumbing
+### Migrating from the old Supabase deployment
 
-Supabase's own session only reliably carries the Google **access token** on the first
-sign-in redirect — it doesn't refresh it for you afterward. To keep Calendar/Gmail working
-long-term, `app/auth/callback/route.ts` captures the `provider_refresh_token` Google returns
-on first consent (requires `access_type=offline&prompt=consent`, already set in the sign-in
-call) and stores it server-side in the `google_tokens` table (RLS-locked to the service role
-only). `lib/google/tokens.ts` uses that refresh token to mint fresh access tokens on demand.
-
-## 2. AI provider setup
-
-Set **either** `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (or both — `AI_PROVIDER` picks the
-default, falling back to whichever is configured). Used by:
-
-- Lead scoring (`lib/ai/scoring.ts`)
-- AI Assistant quick actions, decision-maker extraction, similar-clients, engineer suggestion
-- AI-powered search (`/search`, toggle "AI")
-
-Every AI route fails **gracefully** with a clear "AI not configured" toast/501 response if no
-key is set — the rest of the app (CRUD, pipeline, meetings, tasks, reports) works without AI.
-
-## 3. AI Lead Discovery (Module 2)
-
-`lib/ai/discovery-agent.ts` runs a fixed list of source queries (MODON, SPARK, Royal
-Commission, ministries, SPA, industry-specific searches — see `DISCOVERY_QUERIES`) through
-OpenAI's Responses API `web_search` tool, extracts structured leads, and
-`app/api/leads/discover/route.ts` dedupes them against existing clients/leads before
-inserting into `discovered_leads`. Review results on the **AI Lead Discovery** page
-(convert to a client or dismiss).
-
-**To run it manually**: click "Run discovery now" on that page (requires `OPENAI_API_KEY`).
-
-**To run it daily on a schedule** (fully automated, per the spec):
-
-1. `supabase functions deploy discover-leads` (and `daily-briefing` for Module 11).
-2. `supabase secrets set APP_URL=https://your-app.vercel.app CRON_SECRET=<same value as .env>`
-3. In the SQL editor, enable `pg_cron` + `pg_net`, then run the `cron.schedule(...)` examples
-   at the bottom of `supabase/schema.sql` to call the deployed functions daily.
-
-If you'd rather use a dedicated search API (e.g. [Tavily](https://tavily.com)) instead of
-OpenAI's hosted web-search tool, set `TAVILY_API_KEY` and swap the implementation inside
-`runDiscoveryQuery()` in `lib/ai/discovery-agent.ts` for a Tavily search + a `completeJson`
-extraction call — the rest of the pipeline (dedupe, insert, review UI) is unchanged.
-
-## 4. Local development
+Keep the old `NEXT_PUBLIC_SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in `.env.local`, then:
 
 ```bash
-npm install
-cp .env.example .env.local   # fill in your Supabase + AI + Google values
-npm run dev
+npm run db:apply
+npm run db:migrate   # copies every table (same UUIDs); prints a temporary password for each user
 ```
 
-Open http://localhost:3000 — you'll be redirected to `/login`. Sign up a user directly in the
-Supabase Auth dashboard (or wire up a public sign-up flow) to get your first `profiles` row.
+Sign in with the temporary password and change it under **Settings → Change password**. Google
+connections are not copied; reconnect from Settings.
 
-## 5. Deployment (Vercel)
+## AI features
 
-1. Push this repo to GitHub and import it into [Vercel](https://vercel.com/new).
-2. Add all variables from `.env.example` as Vercel Environment Variables.
-3. Set `NEXT_PUBLIC_APP_URL` to your production URL, and update the Supabase Google OAuth
-   redirect URI / authorized origins accordingly.
-4. Deploy. Then finish the Supabase Edge Function cron setup from step 3 above, pointing
-   `APP_URL` at your production domain.
+Set **either** `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (`AI_PROVIDER` picks the default). Used by lead scoring, the
+assistant, decision-maker search, AI search and lead discovery. If the provider's balance runs out, the UI shows a
+clear billing message instead of failing silently.
 
-## Known limitations / honest tradeoffs
+**Cost warning:** *Run discovery now* runs ~40 web searches in one go (roughly a few dollars of OpenAI usage). Run it
+deliberately, not on a tight schedule.
 
-- **Arabic PDF shaping**: `lib/pdf.ts` uses jsPDF's built-in fonts, which don't reshape/
-  reorder Arabic glyphs. Labels are in English; Arabic values print but won't visually
-  connect letters correctly. For production-quality Arabic PDFs, embed a Unicode Arabic
-  font (e.g. Amiri) via `doc.addFont()`.
-- **Meetings view** is a list (upcoming/past) rather than a full month/week calendar grid —
-  functional for scheduling and Google Calendar sync, but not a visual calendar widget.
-- **AI Lead Discovery** requires `OPENAI_API_KEY` (uses the Responses API's `web_search`
-  tool). Swap in Tavily as described above if you prefer a dedicated search API or don't
-  have access to that OpenAI feature.
+## Google Calendar / Gmail (optional)
+
+1. Google Cloud Console → create an OAuth client (Web application); enable the Calendar and Gmail APIs.
+2. Authorized redirect URI: `<NEXT_PUBLIC_APP_URL>/api/google/callback`.
+3. Put `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` in the environment.
+4. Each user clicks **Settings → Connect Google account**. Refresh tokens are stored server-side in
+   `google_tokens` and never sent to the browser.
+
+## Scheduled jobs
+
+`POST /api/cron/daily-briefing` and `POST /api/leads/discover` accept `Authorization: Bearer $CRON_SECRET`.
+Trigger them from any scheduler (e.g. a GitHub Actions `schedule:` workflow that `curl`s your Vercel URL).
+
+## Deployment (Vercel)
+
+Set the variables from `.env.example` in the Vercel project (at least `DATABASE_URL`, `AUTH_SECRET`,
+`NEXT_PUBLIC_APP_URL`, and your AI key), then deploy. Vercel functions run in `iad1` by default, so pick Neon's
+**AWS US East** region to keep latency low.
+
+## Known limitations
+
+- **Arabic PDF shaping:** `lib/pdf.ts` uses jsPDF's built-in fonts, which don't reshape Arabic glyphs. Embed a
+  Unicode Arabic font (e.g. Amiri) via `doc.addFont()` for production-quality Arabic PDFs.
+- **Meetings** are a list view (upcoming/past), not a month/week calendar grid.
+- **Search** is substring matching (`ILIKE`), not full-text.

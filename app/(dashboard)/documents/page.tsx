@@ -5,7 +5,7 @@ import toast from "react-hot-toast";
 import { Download, FileText, Loader2, Trash2, Upload, Wand2 } from "lucide-react";
 import { useLocale } from "@/lib/i18n";
 import { useClients } from "@/lib/hooks/useClients";
-import { useDocuments, uploadDocument, saveGeneratedPdf, getDocumentUrl, deleteDocument } from "@/lib/hooks/useDocuments";
+import { useDocuments, uploadDocument, saveGeneratedPdf, fileUrl, deleteDocument } from "@/lib/hooks/useDocuments";
 import { generateCompanyProfilePdf, generateProposalPdf } from "@/lib/pdf";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -84,9 +84,8 @@ export default function DocumentsPage() {
     }
   }
 
-  async function handleOpen(storagePath: string) {
-    const url = await getDocumentUrl(storagePath);
-    if (url) window.open(url, "_blank");
+  function handleOpen(fileId: string) {
+    window.open(fileUrl(fileId), "_blank");
   }
 
   return (
@@ -165,14 +164,18 @@ export default function DocumentsPage() {
                 <TableCell>{formatDate(d.created_at, locale)}</TableCell>
                 <TableCell>
                   <div className="flex gap-1">
-                    <Button size="icon" variant="ghost" onClick={() => handleOpen(d.storage_path)}>
+                    <Button size="icon" variant="ghost" onClick={() => handleOpen(d.file_id)}>
                       <Download className="h-4 w-4" />
                     </Button>
                     <Button
                       size="icon"
                       variant="ghost"
                       onClick={async () => {
-                        await deleteDocument(d.id, d.storage_path);
+                        try {
+                          await deleteDocument(d.id);
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : t.common.error);
+                        }
                         mutate();
                       }}
                     >

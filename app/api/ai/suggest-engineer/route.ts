@@ -1,30 +1,24 @@
-import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import { completeJson, AiNotConfiguredError, AiQuotaExceededError } from "@/lib/ai/clients";
+import { authed, notFound, ok } from "@/lib/api";
+import { query, queryOne } from "@/lib/db";
+import { completeJson } from "@/lib/ai/clients";
+import { aiErrorResponse } from "@/lib/ai/http";
 import { assistantPrompts } from "@/lib/ai/prompts";
 import type { Client } from "@/types/database";
 
-export async function POST(request: Request) {
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+export const POST = authed(async (req) => {
+  const { clientId } = (await req.json()) as { clientId: string };
 
-  const { clientId } = await request.json();
-  const { data: client } = await supabase.from("clients").select("*").eq("id", clientId).single();
-  if (!client) return NextResponse.json({ error: "Client not found" }, { status: 404 });
+  const client = await queryOne<Client>("select * from clients where id = $1", [clientId]);
+  if (!client) return notFound("Client not found");
 
-  const { data: engineers } = await supabase.from("profiles").select("id, full_name, department");
+  const engineers = await query<{ id: string; full_name: string; department: string | null }>(
+    "select id, full_name, department from profiles"
+  );
 
   try {
-    const built = assistantPrompts.suggestEngineer(client as Client, engineers ?? []);
-    const result = await completeJson<{ engineer_id: string; reason: string }>(built);
-    return NextResponse.json(result);
+    const built = assistantPrompts.suggestEngineer(client, engineers);
+    return ok(await completeJson<{ engineer_id: string; reason: string }>(built));
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) return NextResponse.json({ error: err.message }, { status: 501 });
-    if (err instanceof AiQuotaExceededError) return NextResponse.json({ error: err.message }, { status: 429 });
-    console.error(err);
-    return NextResponse.json({ error: "AI request failed" }, { status: 500 });
+    return aiErrorResponse(err);
   }
-}
+});

@@ -1,69 +1,52 @@
-import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
+import { authed, bad, notFound, ok } from "@/lib/api";
+import { query, queryOne } from "@/lib/db";
 import { scoreClient } from "@/lib/ai/scoring";
-import { AiNotConfiguredError, AiQuotaExceededError } from "@/lib/ai/clients";
+import { aiErrorResponse } from "@/lib/ai/http";
+import type { Client } from "@/types/database";
 
-export async function POST(request: Request) {
-  const { clientId } = await request.json();
-  if (!clientId) return NextResponse.json({ error: "clientId is required" }, { status: 400 });
+export const POST = authed(async (req, _ctx, user) => {
+  const { clientId } = (await req.json().catch(() => ({}))) as { clientId?: string };
+  if (!clientId) return bad("clientId is required");
 
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
-  const { data: client, error: fetchError } = await supabase.from("clients").select("*").eq("id", clientId).single();
-  if (fetchError || !client) return NextResponse.json({ error: "Client not found" }, { status: 404 });
+  const client = await queryOne<Client>("select * from clients where id = $1", [clientId]);
+  if (!client) return notFound("Client not found");
 
   try {
     const result = await scoreClient(client);
 
-    await supabase.from("lead_scores").insert({
-      client_id: clientId,
-      score: result.score,
-      priority: result.priority,
-      factors: result.factors,
-      recommended_action: result.recommended_action,
-      model: process.env.AI_PROVIDER === "anthropic" ? process.env.ANTHROPIC_MODEL : process.env.OPENAI_MODEL,
-    });
+    await query(
+      `insert into lead_scores (client_id, score, priority, factors, recommended_action, model)
+       values ($1, $2, $3::lead_priority, $4::jsonb, $5, $6)`,
+      [
+        clientId,
+        result.score,
+        result.priority,
+        JSON.stringify(result.factors),
+        result.recommended_action,
+        process.env.AI_PROVIDER === "anthropic" ? process.env.ANTHROPIC_MODEL : process.env.OPENAI_MODEL,
+      ]
+    );
 
-    await supabase
-      .from("clients")
-      .update({
-        lead_score: result.score,
-        priority: result.priority,
-        probability: Math.min(100, Math.round((result.score / 100) * 100)),
-      })
-      .eq("id", clientId);
+    await query(
+      "update clients set lead_score = $1, priority = $2::lead_priority, probability = $3 where id = $4",
+      [result.score, result.priority, Math.min(100, Math.round(result.score)), clientId]
+    );
 
-    await supabase.from("activity_log").insert({
-      entity_type: "client",
-      entity_id: clientId,
-      action: "scored",
-      actor_id: user.id,
-      meta: { score: result.score, priority: result.priority },
-    });
+    await query(
+      "insert into activity_log (entity_type, entity_id, action, actor_id, meta) values ('client', $1, 'scored', $2, $3::jsonb)",
+      [clientId, user.id, JSON.stringify({ score: result.score, priority: result.priority })]
+    );
 
     if (result.priority === "hot" && client.priority !== "hot" && client.assigned_engineer_id) {
-      await supabase.from("notifications").insert({
-        user_id: client.assigned_engineer_id,
-        type: "hot_lead",
-        title: "عميل ساخن جديد 🔥",
-        body: `${client.company_name} — ${result.recommended_action}`,
-        link: `/clients/${clientId}`,
-      });
+      await query(
+        `insert into notifications (user_id, type, title, body, link)
+         values ($1, 'hot_lead', 'عميل ساخن جديد 🔥', $2, $3)`,
+        [client.assigned_engineer_id, `${client.company_name} — ${result.recommended_action}`, `/clients/${clientId}`]
+      );
     }
 
-    return NextResponse.json(result);
+    return ok(result);
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) {
-      return NextResponse.json({ error: err.message }, { status: 501 });
-    }
-    if (err instanceof AiQuotaExceededError) {
-      return NextResponse.json({ error: err.message }, { status: 429 });
-    }
-    console.error(err);
-    return NextResponse.json({ error: "Scoring failed" }, { status: 500 });
+    return aiErrorResponse(err, "Scoring failed");
   }
-}
+});

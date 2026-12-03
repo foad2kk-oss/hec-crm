@@ -1,8 +1,10 @@
-import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-import { completeJson, AiNotConfiguredError, AiQuotaExceededError } from "@/lib/ai/clients";
+import { authed, bad, ok } from "@/lib/api";
+import { query } from "@/lib/db";
+import { completeJson } from "@/lib/ai/clients";
+import { aiErrorResponse } from "@/lib/ai/http";
+import { PIPELINE_STAGES } from "@/types/database";
 
-export interface AiSearchFilters {
+interface AiSearchFilters {
   industry: string | null;
   city: string | null;
   factory_type: string | null;
@@ -12,42 +14,43 @@ export interface AiSearchFilters {
   lead_source: string | null;
 }
 
-export async function POST(request: Request) {
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-
-  const { query } = await request.json();
-  if (!query) return NextResponse.json({ error: "query is required" }, { status: 400 });
+export const POST = authed(async (req) => {
+  const { query: userQuery } = (await req.json()) as { query?: string };
+  if (!userQuery) return bad("query is required");
 
   let filters: AiSearchFilters;
   try {
     filters = await completeJson<AiSearchFilters>({
       system:
         "You translate natural-language searches (Arabic or English) over an industrial-leads CRM into a structured filter object. Respond with strict JSON: { industry, city, factory_type, min_budget, min_area, stage, lead_source } — use null for any field not mentioned. `stage` must be one of: new_lead, qualified, contacted, meeting_scheduled, proposal_requested, proposal_sent, negotiation, won, lost, delayed (or null).",
-      prompt: `Query: "${query}"`,
+      prompt: `Query: "${userQuery}"`,
       maxTokens: 300,
     });
   } catch (err) {
-    if (err instanceof AiNotConfiguredError) return NextResponse.json({ error: err.message }, { status: 501 });
-    if (err instanceof AiQuotaExceededError) return NextResponse.json({ error: err.message }, { status: 429 });
-    console.error(err);
-    return NextResponse.json({ error: "AI request failed" }, { status: 500 });
+    return aiErrorResponse(err);
   }
 
-  let q = supabase.from("clients").select("*");
-  if (filters.industry) q = q.ilike("industry", `%${filters.industry}%`);
-  if (filters.city) q = q.ilike("city", `%${filters.city}%`);
-  if (filters.factory_type) q = q.ilike("factory_type", `%${filters.factory_type}%`);
-  if (filters.min_budget) q = q.gte("estimated_budget", filters.min_budget);
-  if (filters.min_area) q = q.gte("estimated_area", filters.min_area);
-  if (filters.stage) q = q.eq("current_stage", filters.stage);
-  if (filters.lead_source) q = q.ilike("lead_source", `%${filters.lead_source}%`);
+  // Build the WHERE clause from only the filters the model filled in. Values are always bound parameters.
+  const where: string[] = [];
+  const params: unknown[] = [];
+  const add = (sql: (p: string) => string, value: unknown) => {
+    params.push(value);
+    where.push(sql(`$${params.length}`));
+  };
+  if (filters.industry) add((p) => `industry ilike ${p}`, `%${filters.industry}%`);
+  if (filters.city) add((p) => `city ilike ${p}`, `%${filters.city}%`);
+  if (filters.factory_type) add((p) => `factory_type ilike ${p}`, `%${filters.factory_type}%`);
+  if (filters.min_budget) add((p) => `estimated_budget >= ${p}`, filters.min_budget);
+  if (filters.min_area) add((p) => `estimated_area >= ${p}`, filters.min_area);
+  // The model can hallucinate a stage name; an invalid enum value would make Postgres error out.
+  if (filters.stage && (PIPELINE_STAGES as string[]).includes(filters.stage)) {
+    add((p) => `current_stage = ${p}::pipeline_stage`, filters.stage);
+  }
+  if (filters.lead_source) add((p) => `lead_source ilike ${p}`, `%${filters.lead_source}%`);
 
-  const { data, error } = await q.limit(50);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-
-  return NextResponse.json({ filters, results: data });
-}
+  const results = await query(
+    `select * from clients ${where.length ? "where " + where.join(" and ") : ""} order by created_at desc limit 50`,
+    params
+  );
+  return ok({ filters, results });
+});

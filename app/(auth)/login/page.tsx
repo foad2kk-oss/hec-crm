@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Building2 } from "lucide-react";
 import toast from "react-hot-toast";
-import { createClient } from "@/lib/supabase/client";
+import { sendJson } from "@/lib/http";
 import { useLocale } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,37 +14,21 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 export default function LoginPage() {
   const { t, locale, setLocale } = useLocale();
   const router = useRouter();
-  const supabase = createClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
 
-  async function handleEmailSignIn(e: React.FormEvent) {
+  async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    setLoading(false);
-    if (error) {
-      toast.error(error.message);
-      return;
+    try {
+      await sendJson("/api/auth/login", "POST", { email, password });
+      router.push("/dashboard");
+      router.refresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t.common.error);
+      setLoading(false);
     }
-    router.push("/dashboard");
-    router.refresh();
-  }
-
-  async function handleGoogleSignIn() {
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
-        scopes: [
-          "https://www.googleapis.com/auth/calendar",
-          "https://www.googleapis.com/auth/gmail.send",
-        ].join(" "),
-        queryParams: { access_type: "offline", prompt: "consent" },
-      },
-    });
-    if (error) toast.error(error.message);
   }
 
   return (
@@ -57,21 +41,21 @@ export default function LoginPage() {
         <CardDescription>{t.auth.subtitle}</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <Button variant="outline" onClick={handleGoogleSignIn} className="w-full">
-          {t.auth.signInWithGoogle}
-        </Button>
-        <div className="relative text-center text-xs text-muted-foreground">
-          <span className="relative z-10 bg-card px-2">{t.auth.orEmail}</span>
-          <div className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-border" />
-        </div>
-        <form onSubmit={handleEmailSignIn} className="flex flex-col gap-3">
+        <form onSubmit={handleSignIn} className="flex flex-col gap-3">
           <div className="space-y-1.5">
             <Label htmlFor="email">{t.auth.email}</Label>
-            <Input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Input id="email" type="email" required autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} />
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="password">{t.auth.password}</Label>
-            <Input id="password" type="password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+            <Input
+              id="password"
+              type="password"
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
           </div>
           <Button type="submit" disabled={loading} className="w-full">
             {t.common.signIn}

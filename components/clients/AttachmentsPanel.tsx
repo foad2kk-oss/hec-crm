@@ -4,7 +4,8 @@ import { useRef, useState } from "react";
 import useSWR from "swr";
 import toast from "react-hot-toast";
 import { File, Trash2, Upload } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
+import { getJson, sendForm, sendJson } from "@/lib/http";
+import { fileUrl } from "@/lib/hooks/useDocuments";
 import { useLocale } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,57 +13,34 @@ import type { Attachment } from "@/types/database";
 
 export function AttachmentsPanel({ clientId }: { clientId: string }) {
   const { locale, t } = useLocale();
-  const supabase = createClient();
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
 
-  const { data: attachments, mutate } = useSWR<Attachment[]>(`attachments-${clientId}`, async () => {
-    const { data } = await supabase
-      .from("attachments")
-      .select("*")
-      .eq("client_id", clientId)
-      .order("created_at", { ascending: false });
-    return (data ?? []) as Attachment[];
-  });
+  const { data: attachments, mutate } = useSWR<Attachment[]>(`/api/clients/${clientId}/attachments`, getJson);
 
   async function handleUpload(file: File) {
     setUploading(true);
     try {
-      const path = `clients/${clientId}/${Date.now()}-${file.name}`;
-      const { error: uploadError } = await supabase.storage.from("documents").upload(path, file);
-      if (uploadError) throw uploadError;
-
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-
-      const { error } = await supabase.from("attachments").insert({
-        client_id: clientId,
-        file_name: file.name,
-        storage_path: path,
-        mime_type: file.type,
-        size_bytes: file.size,
-        uploaded_by: user?.id,
-      });
-      if (error) throw error;
+      const form = new FormData();
+      form.append("file", file);
+      await sendForm(`/api/clients/${clientId}/attachments`, form);
       mutate();
       toast.success(t.common.success);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t.common.error);
     } finally {
       setUploading(false);
+      if (inputRef.current) inputRef.current.value = "";
     }
   }
 
   async function handleDelete(attachment: Attachment) {
-    await supabase.storage.from("documents").remove([attachment.storage_path]);
-    await supabase.from("attachments").delete().eq("id", attachment.id);
-    mutate();
-  }
-
-  async function handleOpen(attachment: Attachment) {
-    const { data } = await supabase.storage.from("documents").createSignedUrl(attachment.storage_path, 60);
-    if (data?.signedUrl) window.open(data.signedUrl, "_blank");
+    try {
+      await sendJson(`/api/attachments/${attachment.id}`, "DELETE");
+      mutate();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t.common.error);
+    }
   }
 
   return (
@@ -83,18 +61,16 @@ export function AttachmentsPanel({ clientId }: { clientId: string }) {
       <CardContent className="space-y-2">
         {(attachments ?? []).map((a) => (
           <div key={a.id} className="flex items-center justify-between rounded-md border border-border p-2 text-sm">
-            <button onClick={() => handleOpen(a)} className="flex items-center gap-2 hover:underline">
+            <a href={fileUrl(a.file_id)} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 hover:underline">
               <File className="h-4 w-4 text-muted-foreground" />
               {a.file_name}
-            </button>
+            </a>
             <Button size="icon" variant="ghost" onClick={() => handleDelete(a)}>
               <Trash2 className="h-4 w-4 text-destructive" />
             </Button>
           </div>
         ))}
-        {(attachments ?? []).length === 0 && (
-          <p className="text-sm text-muted-foreground">{t.common.noResults}</p>
-        )}
+        {(attachments ?? []).length === 0 && <p className="text-sm text-muted-foreground">{t.common.noResults}</p>}
       </CardContent>
     </Card>
   );

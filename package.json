@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "db:apply": "node --env-file=.env.local scripts/apply-schema.mjs",
+    "db:user": "node --env-file=.env.local scripts/create-user.mjs",
+    "db:migrate": "node --env-file=.env.local scripts/migrate-from-supabase.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.109.0",
@@ -14,6 +17,7 @@
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@hookform/resolvers": "^5.4.0",
+    "@neondatabase/serverless": "^1.2.2",
     "@radix-ui/react-avatar": "^1.2.1",
     "@radix-ui/react-checkbox": "^1.3.6",
     "@radix-ui/react-dialog": "^1.1.18",
@@ -26,13 +30,13 @@
     "@radix-ui/react-slot": "^1.3.0",
     "@radix-ui/react-switch": "^1.3.2",
     "@radix-ui/react-tabs": "^1.1.16",
-    "@supabase/ssr": "^0.12.0",
-    "@supabase/supabase-js": "^2.109.0",
+    "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
     "framer-motion": "^12.42.2",
     "googleapis": "^173.0.0",
+    "jose": "^6.2.19",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
     "lucide-react": "^1.23.0",
@@ -57,6 +61,7 @@
     "@types/react-dom": "^18",
     "eslint": "^8",
     "eslint-config-next": "14.2.35",
+    "pg": "^8.23.1",
     "postcss": "^8",
     "tailwindcss": "^3.4.1",
     "typescript": "^5"

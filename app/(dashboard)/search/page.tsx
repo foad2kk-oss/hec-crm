@@ -6,13 +6,22 @@ import Link from "next/link";
 import toast from "react-hot-toast";
 import { Loader2, Sparkles } from "lucide-react";
 import { useLocale } from "@/lib/i18n";
-import { createClient } from "@/lib/supabase/client";
+import { getJson, sendJson } from "@/lib/http";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { StageBadge, PriorityBadge, ScorePill } from "@/components/clients/badges";
 import type { Client } from "@/types/database";
-import type { AiSearchFilters } from "@/app/api/ai/search/route";
+
+interface AiSearchFilters {
+  industry: string | null;
+  city: string | null;
+  factory_type: string | null;
+  min_budget: number | null;
+  min_area: number | null;
+  stage: string | null;
+  lead_source: string | null;
+}
 
 const EXAMPLES_AR = [
   "مصانع في الدمام",
@@ -25,7 +34,6 @@ const EXAMPLES_AR = [
 function SearchInner() {
   const params = useSearchParams();
   const { locale, t } = useLocale();
-  const supabase = createClient();
   const [query, setQuery] = useState(params.get("q") ?? "");
   const [mode, setMode] = useState<"basic" | "ai">("basic");
   const [loading, setLoading] = useState(false);
@@ -36,12 +44,9 @@ function SearchInner() {
     if (!q.trim()) return;
     setLoading(true);
     try {
-      const { data } = await supabase
-        .from("clients")
-        .select("*")
-        .or(`company_name.ilike.%${q}%,city.ilike.%${q}%,industry.ilike.%${q}%,notes.ilike.%${q}%`)
-        .limit(50);
-      setResults((data ?? []) as Client[]);
+      setResults(await getJson<Client[]>(`/api/clients?q=${encodeURIComponent(q.trim())}`));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t.common.error);
     } finally {
       setLoading(false);
     }
@@ -52,13 +57,7 @@ function SearchInner() {
     setLoading(true);
     setFilters(null);
     try {
-      const res = await fetch("/api/ai/search", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: q }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
+      const data = await sendJson<{ results: Client[]; filters: AiSearchFilters }>("/api/ai/search", "POST", { query: q });
       setResults(data.results ?? []);
       setFilters(data.filters);
     } catch (err) {

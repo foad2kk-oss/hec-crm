@@ -1,71 +1,33 @@
 "use client";
 
 import useSWR from "swr";
-import { createClient } from "@/lib/supabase/client";
+import { getJson, sendForm, sendJson } from "@/lib/http";
 import type { AppDocument, DocumentType } from "@/types/database";
 
+type DocumentRow = AppDocument & { client?: { company_name: string } | null };
+
 export function useDocuments() {
-  const supabase = createClient();
-  const { data, isLoading, mutate } = useSWR<(AppDocument & { client?: { company_name: string } | null })[]>(
-    "documents",
-    async () => {
-      const { data, error } = await supabase
-        .from("documents")
-        .select("*, client:clients(company_name)")
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      return (data ?? []) as unknown as (AppDocument & { client?: { company_name: string } | null })[];
-    }
-  );
+  const { data, isLoading, mutate } = useSWR<DocumentRow[]>("/api/documents", getJson);
   return { documents: data ?? [], isLoading, mutate };
 }
 
-export async function uploadDocument(file: File, clientId: string | null, name: string, type: DocumentType) {
-  const supabase = createClient();
-  const path = `library/${clientId ?? "general"}/${Date.now()}-${file.name}`;
-  const { error: uploadError } = await supabase.storage.from("documents").upload(path, file);
-  if (uploadError) throw uploadError;
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const { data, error } = await supabase
-    .from("documents")
-    .insert({ client_id: clientId, name, type, storage_path: path, created_by: user?.id })
-    .select()
-    .single();
-  if (error) throw error;
-  return data as AppDocument;
+function documentForm(file: Blob, fileName: string, clientId: string | null, name: string, type: DocumentType) {
+  const form = new FormData();
+  form.append("file", file, fileName);
+  form.append("name", name);
+  form.append("type", type);
+  if (clientId) form.append("client_id", clientId);
+  return form;
 }
 
-export async function saveGeneratedPdf(blob: Blob, clientId: string, name: string, type: DocumentType) {
-  const supabase = createClient();
-  const path = `library/${clientId}/${Date.now()}-${name}.pdf`;
-  const { error: uploadError } = await supabase.storage.from("documents").upload(path, blob, {
-    contentType: "application/pdf",
-  });
-  if (uploadError) throw uploadError;
+export const uploadDocument = (file: File, clientId: string | null, name: string, type: DocumentType) =>
+  sendForm<AppDocument>("/api/documents", documentForm(file, file.name, clientId, name, type));
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+/** Saves a client-side generated PDF (proposal, profile, minutes) into the document library. */
+export const saveGeneratedPdf = (blob: Blob, clientId: string, name: string, type: DocumentType) =>
+  sendForm<AppDocument>("/api/documents", documentForm(blob, `${name}.pdf`, clientId, `${name}.pdf`, type));
 
-  const { error } = await supabase
-    .from("documents")
-    .insert({ client_id: clientId, name: `${name}.pdf`, type, storage_path: path, created_by: user?.id });
-  if (error) throw error;
-}
+/** URL that streams the stored file (requires the signed-in session cookie). */
+export const fileUrl = (fileId: string) => `/api/files/${fileId}`;
 
-export async function getDocumentUrl(storagePath: string) {
-  const supabase = createClient();
-  const { data } = await supabase.storage.from("documents").createSignedUrl(storagePath, 60);
-  return data?.signedUrl ?? null;
-}
-
-export async function deleteDocument(id: string, storagePath: string) {
-  const supabase = createClient();
-  await supabase.storage.from("documents").remove([storagePath]);
-  const { error } = await supabase.from("documents").delete().eq("id", id);
-  if (error) throw error;
-}
+export const deleteDocument = (id: string) => sendJson(`/api/documents/${id}`, "DELETE");

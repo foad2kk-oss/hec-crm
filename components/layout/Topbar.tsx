@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Bell, Menu, Moon, Sun, Languages, LogOut, Search as SearchIcon } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useLocale } from "@/lib/i18n";
-import { createClient } from "@/lib/supabase/client";
+import { sendJson } from "@/lib/http";
 import { useProfile } from "@/lib/hooks/useProfile";
 import { useNotifications } from "@/lib/hooks/useNotifications";
 import { Button } from "@/components/ui/button";
@@ -29,11 +29,10 @@ export function Topbar({ onMenuClick }: { onMenuClick: () => void }) {
   const { profile } = useProfile();
   const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
   const router = useRouter();
-  const supabase = createClient();
   const [query, setQuery] = useState("");
 
   async function handleLogout() {
-    await supabase.auth.signOut();
+    await sendJson("/api/auth/logout", "POST");
     router.push("/login");
     router.refresh();
   }
