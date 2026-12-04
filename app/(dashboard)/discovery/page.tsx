@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import useSWR from "swr";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 import { Sparkles, ExternalLink, Check, X, Loader2 } from "lucide-react";
+import { getJson, sendJson } from "@/lib/http";
 import { useLocale } from "@/lib/i18n";
 import { useDiscoveredLeads, convertDiscoveredLead, dismissDiscoveredLead } from "@/lib/hooks/useDiscoveredLeads";
 import { Button } from "@/components/ui/button";
@@ -13,6 +15,12 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatDate, formatCurrency } from "@/lib/utils";
 
+interface DiscoveryInfo {
+  engine: "free" | "openai" | "none";
+  batchSize: number;
+  totalQueries: number;
+}
+
 export default function DiscoveryPage() {
   const { t, locale } = useLocale();
   const router = useRouter();
@@ -21,17 +29,38 @@ export default function DiscoveryPage() {
   const [filter, setFilter] = useState<"new" | "reviewed" | "converted" | "dismissed" | "all">("new");
   const [busyId, setBusyId] = useState<string | null>(null);
 
+  // Which engine the button uses decides whether a click costs money.
+  const { data: info } = useSWR<DiscoveryInfo>("/api/leads/discover", getJson);
+
   async function runDiscovery() {
+    const ar = locale === "ar";
+    if (info?.engine === "none") {
+      toast.error(ar ? "لا يوجد محرك بحث مُعدّ. أضف مفاتيح Tavily و Gemini (مجاني) أو OpenAI." : "No search engine configured. Add Tavily + Gemini keys (free) or OpenAI.");
+      return;
+    }
+    if (info?.engine === "openai") {
+      const ok = window.confirm(
+        ar
+          ? `تنبيه: هذا يستخدم بحث OpenAI المدفوع ويسحب من رصيدك (حوالي ${info.batchSize} عمليات بحث مدفوعة). هل تريد المتابعة؟`
+          : `Heads up: this uses OpenAI's paid web search and draws from your credit (about ${info.batchSize} paid searches). Continue?`
+      );
+      if (!ok) return;
+    }
+
     setRunning(true);
     try {
-      const res = await fetch("/api/leads/discover", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      toast.success(
-        locale === "ar"
-          ? `تم فحص ${data.queriesRun} مصدر، وإضافة ${data.leadsInserted} فرصة جديدة`
-          : `Scanned ${data.queriesRun} sources, found ${data.leadsInserted} new leads`
+      const data = await sendJson<{ engine: string; queriesRun: number; leadsInserted: number; stoppedEarly: string | null }>(
+        "/api/leads/discover",
+        "POST"
       );
+      toast.success(
+        ar
+          ? `تم فحص ${data.queriesRun} مصدر، وإضافة ${data.leadsInserted} فرصة جديدة${data.engine === "free" ? " (مجاناً)" : ""}`
+          : `Scanned ${data.queriesRun} sources, found ${data.leadsInserted} new leads${data.engine === "free" ? " (free)" : ""}`
+      );
+      if (data.stoppedEarly) {
+        toast(ar ? `توقف مبكراً: ${data.stoppedEarly}` : `Stopped early: ${data.stoppedEarly}`, { icon: "⚠️", duration: 7000 });
+      }
       mutate();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t.common.error);
@@ -70,10 +99,19 @@ export default function DiscoveryPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold">{t.nav.discovery}</h1>
-        <Button onClick={runDiscovery} disabled={running}>
-          {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-          {locale === "ar" ? "تشغيل البحث الآن" : "Run discovery now"}
-        </Button>
+        <div className="flex items-center gap-2">
+          {info && info.engine !== "none" && (
+            <Badge variant={info.engine === "free" ? "success" : "warning"}>
+              {info.engine === "free"
+                ? locale === "ar" ? "محرك مجاني" : "Free engine"
+                : locale === "ar" ? "OpenAI مدفوع" : "OpenAI (paid)"}
+            </Badge>
+          )}
+          <Button onClick={runDiscovery} disabled={running || info?.engine === "none"}>
+            {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {locale === "ar" ? "تشغيل البحث الآن" : "Run discovery now"}
+          </Button>
+        </div>
       </div>
 
       <Tabs value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>

@@ -124,3 +124,11 @@ export async function completeText(params: { system: string; prompt: string; max
     rethrowIfQuotaError(err);
   }
 }
+
+/** A provider/config failure whose message is safe and useful to show to the user (e.g. "check TAVILY_API_KEY"). */
+export class AiProviderError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AiProviderError";
+  }
+}

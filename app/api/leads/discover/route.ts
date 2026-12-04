@@ -1,8 +1,15 @@
 import { NextResponse } from "next/server";
-import { query } from "@/lib/db";
+import { query, queryOne } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/server";
-import { runFullDiscoverySweep } from "@/lib/ai/discovery-agent";
+import { discoveryBatchSize, discoveryEngine, runDiscoveryBatch } from "@/lib/ai/discovery-run";
+import { DISCOVERY_QUERIES } from "@/lib/ai/discovery-agent";
 import { aiErrorResponse } from "@/lib/ai/http";
+
+// Each click runs a small batch (a few web searches in parallel); give it room on Vercel.
+export const maxDuration = 60;
+
+// Single fixed id so the rotating position is stored in activity_log without any schema change.
+const DISCOVERY_STATE_ID = "00000000-0000-0000-0000-0000000d15c0";
 
 function normalizeName(name: string) {
   return name
@@ -13,22 +20,38 @@ function normalizeName(name: string) {
     .trim();
 }
 
+/** Tells the UI which engine the button will use, so it can warn before spending money. */
+export async function GET() {
+  if (!(await getSessionUser())) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  return NextResponse.json({
+    engine: discoveryEngine(), // "free" (Tavily + Gemini) | "openai" (paid) | "none"
+    batchSize: discoveryBatchSize(),
+    totalQueries: DISCOVERY_QUERIES.length,
+  });
+}
+
 /**
  * Triggered manually from the Discovery Feed UI ("Run discovery now"), or on a schedule
- * (GitHub Actions) with the CRON_SECRET bearer token. Requires OPENAI_API_KEY (web_search tool).
- * NOTE: a full sweep runs dozens of paid web searches — schedule it sparingly.
+ * (GitHub Actions) with the CRON_SECRET bearer token. Runs the NEXT batch of queries, wrapping
+ * around the list across clicks. Uses the free Tavily + Gemini engine when configured,
+ * otherwise OpenAI's paid web_search.
  */
 export async function POST(request: Request) {
-  const isCron = request.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}` && !!process.env.CRON_SECRET;
-  if (!isCron && !(await getSessionUser())) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const isCron = !!process.env.CRON_SECRET && request.headers.get("authorization") === `Bearer ${process.env.CRON_SECRET}`;
+  const user = isCron ? null : await getSessionUser();
+  if (!isCron && !user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   try {
-    const sweep = await runFullDiscoverySweep();
+    const state = await queryOne<{ next_offset: string | null }>(
+      `select meta->>'next_offset' as next_offset from activity_log
+       where entity_type = 'discovery' order by created_at desc limit 1`
+    );
+    const offset = Number(state?.next_offset ?? 0) || 0;
+
+    const batch = await runDiscoveryBatch(offset);
 
     const [existingLeads, existingClients] = await Promise.all([
-      query<{ company: string }>("select company from discovered_leads order by created_at desc limit 500"),
+      query<{ company: string }>("select company from discovered_leads order by created_at desc limit 2000"),
       query<{ company_name: string }>("select company_name from clients"),
     ]);
     const knownNames = new Set([
@@ -37,7 +60,7 @@ export async function POST(request: Request) {
     ]);
 
     let inserted = 0;
-    for (const { query: searchQuery, leads } of sweep) {
+    for (const { query: searchQuery, leads } of batch.results) {
       for (const lead of leads) {
         const key = normalizeName(lead.company);
         if (!key || knownNames.has(key)) continue;
@@ -51,15 +74,28 @@ export async function POST(request: Request) {
           [
             lead.company, lead.project, lead.location, lead.source_link, lead.estimated_project_size,
             lead.industry, lead.investment_value, lead.confidence_score, lead.ai_summary,
-            lead.suggested_action, searchQuery, JSON.stringify(lead),
+            lead.suggested_action, searchQuery, JSON.stringify({ ...lead, engine: batch.engine }),
           ]
         );
         inserted++;
       }
     }
 
-    return NextResponse.json({ ok: true, queriesRun: sweep.length, leadsInserted: inserted });
+    // Remember where the next click should continue from.
+    await query(
+      `insert into activity_log (entity_type, entity_id, action, actor_id, meta)
+       values ('discovery', $1, 'discovery_run', $2, $3::jsonb)`,
+      [DISCOVERY_STATE_ID, user?.id ?? null, JSON.stringify({ next_offset: batch.nextOffset, engine: batch.engine, inserted })]
+    );
+
+    return NextResponse.json({
+      ok: true,
+      engine: batch.engine,
+      queriesRun: batch.results.length,
+      leadsInserted: inserted,
+      stoppedEarly: batch.stoppedEarly,
+    });
   } catch (err) {
-    return aiErrorResponse(err, "Discovery sweep failed");
+    return aiErrorResponse(err, "Discovery run failed");
   }
 }

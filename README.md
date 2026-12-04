@@ -64,8 +64,19 @@ Set **either** `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` (`AI_PROVIDER` picks the 
 assistant, decision-maker search, AI search and lead discovery. If the provider's balance runs out, the UI shows a
 clear billing message instead of failing silently.
 
-**Cost warning:** *Run discovery now* runs ~40 web searches in one go (roughly a few dollars of OpenAI usage). Run it
-deliberately, not on a tight schedule.
+### Lead discovery engines (cost)
+
+*Run discovery now* runs the **next batch** of queries (`DISCOVERY_BATCH_SIZE`, default 8, out of ~39) and continues
+from there on the next click, so repeated clicks cycle through every source.
+
+| Engine | When it is used | Cost |
+|---|---|---|
+| **Free** — Tavily search + Gemini extraction | both `TAVILY_API_KEY` and `GEMINI_API_KEY` are set | $0 within the free tiers (Tavily: 1,000 searches/month, no card) |
+| **OpenAI** `web_search` | otherwise, if `OPENAI_API_KEY` is set | paid; the UI asks for confirmation first |
+
+A badge next to the button shows which engine will run. On Gemini's free tier Google may use prompts to improve its
+products — only public search snippets are sent, never CRM data. If a free quota is hit mid-run, the run stops early
+and keeps whatever it already found.
 
 ## Google Calendar / Gmail (optional)
 

@@ -1,4 +1,4 @@
-import { getOpenAI, OPENAI_MODEL, AiNotConfiguredError, AiQuotaExceededError, rethrowIfQuotaError } from "./clients";
+import { getOpenAI, OPENAI_MODEL, AiNotConfiguredError, rethrowIfQuotaError } from "./clients";
 
 export interface DiscoveredLeadCandidate {
   company: string;
@@ -60,7 +60,7 @@ export const DISCOVERY_QUERIES: string[] = [
   "new government construction project Saudi Arabia consultant needed site:linkedin.com",
 ];
 
-const SYSTEM_PROMPT = `You are an AI research agent for HEC, an engineering consulting office in Saudi Arabia.
+export const SYSTEM_PROMPT = `You are an AI research agent for HEC, an engineering consulting office in Saudi Arabia.
 Your job is to find NEW, real, recent business-development leads in Saudi Arabia from web search
 results, in TWO categories:
 (1) Industrial investment opportunities — new factories, industrial land allocations, construction
@@ -115,20 +115,4 @@ export async function runDiscoveryQuery(query: string): Promise<DiscoveredLeadCa
   } catch {
     return [];
   }
-}
-
-export async function runFullDiscoverySweep(): Promise<{ query: string; leads: DiscoveredLeadCandidate[] }[]> {
-  const results: { query: string; leads: DiscoveredLeadCandidate[] }[] = [];
-  for (const query of DISCOVERY_QUERIES) {
-    try {
-      const leads = await runDiscoveryQuery(query);
-      results.push({ query, leads });
-    } catch (err) {
-      // Stop the whole sweep immediately on quota/billing errors instead of silently
-      // burning through the remaining queries and reporting a misleading "0 leads found".
-      if (err instanceof AiQuotaExceededError) throw err;
-      results.push({ query, leads: [] });
-    }
-  }
-  return results;
 }
