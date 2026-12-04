@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { query, queryOne } from "@/lib/db";
 import { getSessionUser } from "@/lib/auth/server";
-import { discoveryBatchSize, discoveryEngine, runDiscoveryBatch } from "@/lib/ai/discovery-run";
+import { discoveryBatchSize, discoveryEngine, runDiscoveryBatch, sanitizeLead } from "@/lib/ai/discovery-run";
 import { DISCOVERY_QUERIES } from "@/lib/ai/discovery-agent";
 import { aiErrorResponse } from "@/lib/ai/http";
 
@@ -61,23 +61,29 @@ export async function POST(request: Request) {
 
     let inserted = 0;
     for (const { query: searchQuery, leads } of batch.results) {
-      for (const lead of leads) {
+      for (const raw of leads) {
+        const lead = sanitizeLead(raw);
+        if (!lead.company) continue;
         const key = normalizeName(lead.company);
         if (!key || knownNames.has(key)) continue;
         knownNames.add(key);
 
-        await query(
-          `insert into discovered_leads
-             (company, project, location, source_link, estimated_project_size, industry, investment_value,
-              confidence_score, ai_summary, suggested_action, search_query, raw_result)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
-          [
-            lead.company, lead.project, lead.location, lead.source_link, lead.estimated_project_size,
-            lead.industry, lead.investment_value, lead.confidence_score, lead.ai_summary,
-            lead.suggested_action, searchQuery, JSON.stringify({ ...lead, engine: batch.engine }),
-          ]
-        );
-        inserted++;
+        try {
+          await query(
+            `insert into discovered_leads
+               (company, project, location, source_link, estimated_project_size, industry, investment_value,
+                confidence_score, ai_summary, suggested_action, search_query, raw_result)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)`,
+            [
+              lead.company, lead.project, lead.location, lead.source_link, lead.estimated_project_size,
+              lead.industry, lead.investment_value, lead.confidence_score, lead.ai_summary,
+              lead.suggested_action, searchQuery, JSON.stringify({ ...raw, engine: batch.engine }),
+            ]
+          );
+          inserted++;
+        } catch (rowErr) {
+          console.error("discovery: skipped a lead that failed to insert", rowErr); // never let one bad row abort the batch
+        }
       }
     }
 

@@ -70,3 +70,31 @@ export async function runDiscoveryBatch(offset: number): Promise<BatchResult> {
 
   return { engine, results, nextOffset: (start + size) % total, stoppedEarly };
 }
+
+const text = (v: unknown, max = 2000): string | null => {
+  if (v === null || v === undefined) return null;
+  const s = String(v).trim();
+  return s ? s.slice(0, max) : null;
+};
+const num = (v: unknown): number | null => {
+  const n = typeof v === "number" ? v : Number(String(v ?? "").replace(/[,s]/g, ""));
+  return Number.isFinite(n) ? n : null;
+};
+
+/** Models sometimes return words or odd types ("sixty", "N/A"); coerce everything so one bad row can't break the insert. */
+export function sanitizeLead(lead: DiscoveredLeadCandidate) {
+  const confidence = num(lead.confidence_score);
+  const value = num(lead.investment_value);
+  return {
+    company: text(lead.company, 300),
+    project: text(lead.project, 500),
+    location: text(lead.location, 300),
+    source_link: text(lead.source_link, 1000),
+    estimated_project_size: text(lead.estimated_project_size, 300),
+    industry: text(lead.industry, 200),
+    investment_value: value !== null && value >= 0 && value < 1e15 ? value : null,
+    confidence_score: confidence === null ? 50 : Math.max(0, Math.min(100, Math.round(confidence))),
+    ai_summary: text(lead.ai_summary, 4000) ?? "",
+    suggested_action: text(lead.suggested_action, 1000) ?? "",
+  };
+}
