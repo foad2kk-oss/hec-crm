@@ -24,10 +24,8 @@ export class AiNotConfiguredError extends Error {
 
 /** Thrown when the AI provider rejects a request due to no/insufficient billing credit or a rate limit. */
 export class AiQuotaExceededError extends Error {
-  constructor(providerMessage: string) {
-    super(
-      `AI provider quota/billing error: ${providerMessage}. Add credit to your OpenAI/Anthropic account and try again.`
-    );
+  constructor(providerMessage: string, hint = "Add credit to your OpenAI/Anthropic account and try again.") {
+    super(`AI provider quota/billing error: ${providerMessage}. ${hint}`);
     this.name = "AiQuotaExceededError";
   }
 }
