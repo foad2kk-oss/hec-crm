@@ -1,20 +1,31 @@
-import { AiProviderError, AiQuotaExceededError } from "./clients";
+import { AiNotConfiguredError, AiProviderError, AiQuotaExceededError, getOpenAI, rethrowIfQuotaError } from "./clients";
 import { SYSTEM_PROMPT, type DiscoveredLeadCandidate } from "./discovery-agent";
 
 /**
- * Zero-cost discovery engine: Tavily searches the web (free plan: 1,000 searches/month, no card) and
- * Google's Gemini free tier extracts structured leads from the results. Used automatically by the
- * "Run discovery" button when both TAVILY_API_KEY and GEMINI_API_KEY are set; otherwise the paid
- * OpenAI web_search engine is used.
+ * Low-cost discovery engines. Tavily searches the web (free plan: 1,000 searches/month, no card), then a
+ * small model turns the search snippets into structured leads:
+ *  - Groq free tier    -> $0   (used when GROQ_API_KEY is set; no card needed)
+ *  - Gemini free tier  -> $0   (used when GEMINI_API_KEY is set)
+ *  - OpenAI gpt-4o-mini -> about 0.4 cent per click (used when only OPENAI_API_KEY is set)
+ * Neither uses OpenAI's expensive web_search tool.
  *
  * Note: on Gemini's free tier, Google may use the prompts to improve its products. We only send public
  * web-search snippets (no CRM data), but mention it if that matters to you.
  */
 
+export const GROQ_MODEL = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
 export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash-lite";
+/** Cheap OpenAI model used only to read search snippets (not the paid web_search tool). */
+export const MINI_MODEL = process.env.DISCOVERY_OPENAI_MODEL || "gpt-4o-mini";
 
+/** Tavily search + a free-tier extractor (Groq or Gemini) = $0. */
 export function freeEngineConfigured() {
-  return Boolean(process.env.TAVILY_API_KEY && process.env.GEMINI_API_KEY);
+  return Boolean(process.env.TAVILY_API_KEY && (process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY));
+}
+
+/** Tavily search (free) + a small OpenAI model to read the results = a fraction of a cent per click. */
+export function miniEngineConfigured() {
+  return Boolean(process.env.TAVILY_API_KEY && process.env.OPENAI_API_KEY);
 }
 
 interface TavilyResult {
@@ -38,13 +49,13 @@ async function tavilySearch(query: string): Promise<TavilyResult[]> {
   return data.results ?? [];
 }
 
-async function geminiExtract(query: string, results: TavilyResult[]): Promise<DiscoveredLeadCandidate[]> {
+function buildPrompt(query: string, results: TavilyResult[]) {
   const today = new Date().toISOString().slice(0, 10);
   const material = results
     .map((r, i) => `[${i + 1}] ${r.title}\nURL: ${r.url}\n${r.content.slice(0, 900)}`)
     .join("\n\n");
 
-  const prompt = `Today is ${today}. Search query: "${query}".
+  return `Today is ${today}. Search query: "${query}".
 
 Below are web search results. Extract leads ONLY from what these results actually say — never add facts from memory.
 Rules:
@@ -56,14 +67,29 @@ Rules:
 
 SEARCH RESULTS:
 ${material}`;
+}
 
+/** Parses the model output and drops anything whose link isn't one of the real search results (no invented sources). */
+function parseLeads(text: string, results: TavilyResult[]): DiscoveredLeadCandidate[] {
+  const match = text.match(/\{[\s\S]*\}/);
+  if (!match) return [];
+  try {
+    const parsed = JSON.parse(match[0]) as { leads?: DiscoveredLeadCandidate[] };
+    const allowed = new Set(results.map((r) => r.url));
+    return (Array.isArray(parsed.leads) ? parsed.leads : []).filter((l) => l.company && l.source_link && allowed.has(l.source_link));
+  } catch {
+    return [];
+  }
+}
+
+async function geminiExtract(query: string, results: TavilyResult[]): Promise<DiscoveredLeadCandidate[]> {
   const model = encodeURIComponent(GEMINI_MODEL);
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY! },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      contents: [{ role: "user", parts: [{ text: buildPrompt(query, results) }] }],
       generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
     }),
   });
@@ -72,20 +98,55 @@ ${material}`;
 
   const data = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
   const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) return [];
+  return parseLeads(text, results);
+}
+
+async function groqExtract(query: string, results: TavilyResult[]): Promise<DiscoveredLeadCandidate[]> {
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+    body: JSON.stringify({
+      model: GROQ_MODEL,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: buildPrompt(query, results) },
+      ],
+      response_format: { type: "json_object" },
+      temperature: 0.2,
+      max_tokens: 1500,
+    }),
+  });
+  if (res.status === 429) throw new AiQuotaExceededError("Groq free-tier rate limit reached (HTTP 429)");
+  if (!res.ok) throw new AiProviderError(`Groq request failed (HTTP ${res.status}) — check GROQ_API_KEY / GROQ_MODEL`);
+  const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  return parseLeads(data.choices?.[0]?.message?.content ?? "", results);
+}
+
+async function openAiExtract(query: string, results: TavilyResult[]): Promise<DiscoveredLeadCandidate[]> {
+  const openai = getOpenAI();
+  if (!openai) throw new AiNotConfiguredError();
   try {
-    const parsed = JSON.parse(match[0]) as { leads?: DiscoveredLeadCandidate[] };
-    const allowed = new Set(results.map((r) => r.url));
-    // Drop anything whose link isn't one of the real search results — guards against invented sources.
-    return (Array.isArray(parsed.leads) ? parsed.leads : []).filter((l) => l.company && l.source_link && allowed.has(l.source_link));
-  } catch {
-    return [];
+    const res = await openai.chat.completions.create({
+      model: MINI_MODEL,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: buildPrompt(query, results) },
+      ],
+      response_format: { type: "json_object" },
+      temperature: 0.2,
+      max_tokens: 1500,
+    });
+    return parseLeads(res.choices[0]?.message?.content || "", results);
+  } catch (err) {
+    rethrowIfQuotaError(err);
   }
 }
 
+/** Tavily search, then extraction with Groq or Gemini (free) when configured, otherwise a small OpenAI model. */
 export async function runDiscoveryQueryFree(query: string): Promise<DiscoveredLeadCandidate[]> {
   const results = await tavilySearch(query);
   if (results.length === 0) return [];
-  return geminiExtract(query, results);
+  if (process.env.GROQ_API_KEY) return groqExtract(query, results);
+  if (process.env.GEMINI_API_KEY) return geminiExtract(query, results);
+  return openAiExtract(query, results);
 }

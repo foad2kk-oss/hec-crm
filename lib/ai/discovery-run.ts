@@ -1,11 +1,12 @@
 import { AiNotConfiguredError, AiQuotaExceededError } from "./clients";
 import { DISCOVERY_QUERIES, runDiscoveryQuery, type DiscoveredLeadCandidate } from "./discovery-agent";
-import { freeEngineConfigured, runDiscoveryQueryFree } from "./discovery-free";
+import { freeEngineConfigured, miniEngineConfigured, runDiscoveryQueryFree } from "./discovery-free";
 
-export type DiscoveryEngine = "free" | "openai" | "none";
+export type DiscoveryEngine = "free" | "mini" | "openai" | "none";
 
 export function discoveryEngine(): DiscoveryEngine {
   if (freeEngineConfigured()) return "free"; // Tavily + Gemini free tiers: no OpenAI spend
+  if (miniEngineConfigured()) return "mini"; // Tavily search + small OpenAI model: ~0.4 cent per click
   if (process.env.OPENAI_API_KEY) return "openai"; // paid web_search tool
   return "none";
 }
@@ -36,7 +37,7 @@ export async function runDiscoveryBatch(offset: number): Promise<BatchResult> {
   const size = discoveryBatchSize();
   const start = ((offset % total) + total) % total;
   const queries = Array.from({ length: size }, (_, i) => DISCOVERY_QUERIES[(start + i) % total]);
-  const run = engine === "free" ? runDiscoveryQueryFree : runDiscoveryQuery;
+  const run = engine === "free" || engine === "mini" ? runDiscoveryQueryFree : runDiscoveryQuery;
 
   const results: BatchResult["results"] = [];
   // `as` keeps TypeScript from narrowing this to `null`, since it is assigned inside the worker closures.

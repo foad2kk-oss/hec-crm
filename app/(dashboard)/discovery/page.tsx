@@ -16,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatDate, formatCurrency } from "@/lib/utils";
 
 interface DiscoveryInfo {
-  engine: "free" | "openai" | "none";
+  engine: "free" | "mini" | "openai" | "none";
   batchSize: number;
   totalQueries: number;
 }
@@ -55,7 +55,7 @@ export default function DiscoveryPage() {
       );
       toast.success(
         ar
-          ? `تم فحص ${data.queriesRun} مصدر، وإضافة ${data.leadsInserted} فرصة جديدة${data.engine === "free" ? " (مجاناً)" : ""}`
+          ? `تم فحص ${data.queriesRun} مصدر، وإضافة ${data.leadsInserted} فرصة جديدة${data.engine === "free" ? " (مجاناً)" : data.engine === "mini" ? " (اقتصادي)" : ""}`
           : `Scanned ${data.queriesRun} sources, found ${data.leadsInserted} new leads${data.engine === "free" ? " (free)" : ""}`
       );
       if (data.stoppedEarly) {
@@ -101,10 +101,12 @@ export default function DiscoveryPage() {
         <h1 className="text-xl font-bold">{t.nav.discovery}</h1>
         <div className="flex items-center gap-2">
           {info && info.engine !== "none" && (
-            <Badge variant={info.engine === "free" ? "success" : "warning"}>
+            <Badge variant={info.engine === "openai" ? "warning" : "success"}>
               {info.engine === "free"
                 ? locale === "ar" ? "محرك مجاني" : "Free engine"
-                : locale === "ar" ? "OpenAI مدفوع" : "OpenAI (paid)"}
+                : info.engine === "mini"
+                  ? locale === "ar" ? "اقتصادي (~0.4 سنت)" : "Low-cost (~0.4¢)"
+                  : locale === "ar" ? "OpenAI مدفوع" : "OpenAI (paid)"}
             </Badge>
           )}
           <Button onClick={runDiscovery} disabled={running || info?.engine === "none"}>

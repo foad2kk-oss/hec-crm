@@ -71,7 +71,8 @@ from there on the next click, so repeated clicks cycle through every source.
 
 | Engine | When it is used | Cost |
 |---|---|---|
-| **Free** — Tavily search + Gemini extraction | both `TAVILY_API_KEY` and `GEMINI_API_KEY` are set | $0 within the free tiers (Tavily: 1,000 searches/month, no card) |
+| **Free** — Tavily search + Groq (or Gemini) extraction | `TAVILY_API_KEY` plus `GROQ_API_KEY` or `GEMINI_API_KEY` |
+| **Low-cost** — Tavily search + `gpt-4o-mini` extraction | `TAVILY_API_KEY` + `OPENAI_API_KEY`, no free extractor | about 0.4 cent per click | $0 within the free tiers (Tavily: 1,000 searches/month, no card) |
 | **OpenAI** `web_search` | otherwise, if `OPENAI_API_KEY` is set | paid; the UI asks for confirmation first |
 
 A badge next to the button shows which engine will run. On Gemini's free tier Google may use prompts to improve its
